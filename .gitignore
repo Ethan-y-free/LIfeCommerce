@@ -1,0 +1,17 @@
+# binaries
+/bin/
+*.exe
+*.out
+
+# env / secrets
+.env
+.env.*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+
+# logs / temp
+*.log
+tmp/
