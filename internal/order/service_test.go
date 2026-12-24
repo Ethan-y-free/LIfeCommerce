@@ -610,8 +610,8 @@ func TestServiceMarkPaidTxAndGetForPay(t *testing.T) {
 			},
 		}
 		err := newTestOrderService(repo, &fakeStock{}, &fakeCouponSvc{}).MarkPaidTx(context.Background(), nil, "O1")
-		if !errors.Is(err, ErrInvalidStatus) {
-			t.Fatalf("err = %v, want ErrInvalidStatus", err)
+		if !errors.Is(err, ErrOrderCancelled) {
+			t.Fatalf("err = %v, want ErrOrderCancelled", err)
 		}
 	})
 

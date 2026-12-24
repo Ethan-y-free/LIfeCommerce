@@ -64,3 +64,14 @@ func TestMockProviderVerifyCallback(t *testing.T) {
 		t.Fatal("unsupported event type should fail")
 	}
 }
+
+func TestMockProviderRefund(t *testing.T) {
+	p := NewMockProvider("secret")
+	res, err := p.Refund(context.Background(), RefundReq{PaymentNo: "MOCK-O1", OrderNo: "O1", AmountCents: 1000})
+	if err != nil {
+		t.Fatalf("Refund() error = %v", err)
+	}
+	if res.RefundNo != "MOCKREFUND-MOCK-O1" {
+		t.Fatalf("RefundNo = %q, want MOCKREFUND-MOCK-O1", res.RefundNo)
+	}
+}

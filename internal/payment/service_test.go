@@ -228,19 +228,26 @@ func TestServiceHandleCallback(t *testing.T) {
 	})
 
 	t.Run("duplicate event is ignored", func(t *testing.T) {
+		updateCalled := false
 		repo := &fakePayRepo{
 			insertEvent: func(context.Context, *gorm.DB, *Event) error { return ErrDuplicateEvent },
 			getByOrderNo: func(context.Context, *gorm.DB, string) (*Payment, error) {
-				t.Fatal("GetByOrderNo should not be called for duplicate event")
-				return nil, nil
+				return &Payment{PaymentNo: "MOCK-O1", OrderNo: "O1", AmountCents: 1000, Status: StatusPaid}, nil
+			},
+			updateStatus: func(context.Context, *gorm.DB, string, string, string, map[string]any) (bool, error) {
+				updateCalled = true
+				return true, nil
 			},
 		}
-		gw := &fakeGateway{}
+		gw := &fakeGateway{info: &order.PayInfo{OrderNo: "O1", UserID: 7, Status: order.StatusPaid}}
 		svc, provider := newTestPaymentService(repo, gw)
 		body, sig := signedCallback(provider, "evt1", EventSucceeded, "O1", "MOCK-O1", 1000)
 
 		if err := svc.HandleCallback(context.Background(), ProviderMock, body, sig); err != nil {
 			t.Fatalf("HandleCallback() error = %v", err)
+		}
+		if updateCalled {
+			t.Fatal("UpdateStatus should not be called for duplicate normal event")
 		}
 		if len(gw.markPaidCalls) != 0 {
 			t.Fatal("MarkPaidTx should not be called for duplicate event")
@@ -323,6 +330,109 @@ func TestServiceHandleCallback(t *testing.T) {
 		err := svc.HandleCallback(context.Background(), ProviderMock, body, sig)
 		if !errors.Is(err, ErrInvalidParam) {
 			t.Fatalf("err = %v, want ErrInvalidParam", err)
+		}
+	})
+}
+
+type recordingProvider struct {
+	*MockProvider
+	refunds []RefundReq
+}
+
+func (p *recordingProvider) Refund(ctx context.Context, req RefundReq) (*RefundResult, error) {
+	p.refunds = append(p.refunds, req)
+	return p.MockProvider.Refund(ctx, req)
+}
+
+type failingRefundProvider struct {
+	*MockProvider
+	err error
+}
+
+func (p *failingRefundProvider) Refund(context.Context, RefundReq) (*RefundResult, error) {
+	return nil, p.err
+}
+
+func TestServiceHandleCallback_LatePayment(t *testing.T) {
+	t.Run("cancelled order triggers automatic refund", func(t *testing.T) {
+		var transitions []string
+		repo := &fakePayRepo{
+			getByOrderNo: func(context.Context, *gorm.DB, string) (*Payment, error) {
+				return &Payment{PaymentNo: "MOCK-O1", OrderNo: "O1", AmountCents: 1000, Status: StatusPending}, nil
+			},
+			updateStatus: func(_ context.Context, _ *gorm.DB, _, from, to string, _ map[string]any) (bool, error) {
+				transitions = append(transitions, from+"->"+to)
+				return true, nil
+			},
+		}
+		gw := &fakeGateway{markPaidErr: order.ErrOrderCancelled}
+		prov := &recordingProvider{MockProvider: NewMockProvider("test-secret")}
+		svc := NewService(nil, prov, repo, gw)
+		body, sig := signedCallback(prov.MockProvider, "evt-late", EventSucceeded, "O1", "MOCK-O1", 1000)
+
+		if err := svc.HandleCallback(context.Background(), ProviderMock, body, sig); err != nil {
+			t.Fatalf("HandleCallback() error = %v", err)
+		}
+		want := []string{StatusPending + "->" + StatusPaid, StatusPaid + "->" + StatusRefunded}
+		if len(transitions) != 2 || transitions[0] != want[0] || transitions[1] != want[1] {
+			t.Fatalf("transitions = %v, want %v", transitions, want)
+		}
+		if len(prov.refunds) != 1 {
+			t.Fatalf("refund calls = %+v, want 1", prov.refunds)
+		}
+		req := prov.refunds[0]
+		if req.PaymentNo != "MOCK-O1" || req.OrderNo != "O1" || req.AmountCents != 1000 {
+			t.Fatalf("refund req = %+v", req)
+		}
+		if len(gw.markPaidCalls) != 1 {
+			t.Fatalf("MarkPaidTx calls = %+v, want 1", gw.markPaidCalls)
+		}
+	})
+
+	t.Run("duplicate callback retries unfinished late refund", func(t *testing.T) {
+		var transitions []string
+		repo := &fakePayRepo{
+			insertEvent: func(context.Context, *gorm.DB, *Event) error { return ErrDuplicateEvent },
+			getByOrderNo: func(context.Context, *gorm.DB, string) (*Payment, error) {
+				return &Payment{PaymentNo: "MOCK-O1", OrderNo: "O1", AmountCents: 1000, Status: StatusPaid}, nil
+			},
+			updateStatus: func(_ context.Context, _ *gorm.DB, _, from, to string, _ map[string]any) (bool, error) {
+				transitions = append(transitions, from+"->"+to)
+				return true, nil
+			},
+		}
+		gw := &fakeGateway{info: &order.PayInfo{OrderNo: "O1", UserID: 7, Status: order.StatusCancelled}}
+		prov := &recordingProvider{MockProvider: NewMockProvider("test-secret")}
+		svc := NewService(nil, prov, repo, gw)
+		body, sig := signedCallback(prov.MockProvider, "evt-late", EventSucceeded, "O1", "MOCK-O1", 1000)
+
+		if err := svc.HandleCallback(context.Background(), ProviderMock, body, sig); err != nil {
+			t.Fatalf("HandleCallback() error = %v", err)
+		}
+		if len(transitions) != 1 || transitions[0] != StatusPaid+"->"+StatusRefunded {
+			t.Fatalf("transitions = %v, want [paid->refunded]", transitions)
+		}
+		if len(prov.refunds) != 1 {
+			t.Fatalf("refund calls = %+v, want 1", prov.refunds)
+		}
+	})
+
+	t.Run("refund failure returns error for retry", func(t *testing.T) {
+		repo := &fakePayRepo{
+			getByOrderNo: func(context.Context, *gorm.DB, string) (*Payment, error) {
+				return &Payment{PaymentNo: "MOCK-O1", OrderNo: "O1", AmountCents: 1000, Status: StatusPending}, nil
+			},
+			updateStatus: func(context.Context, *gorm.DB, string, string, string, map[string]any) (bool, error) {
+				return true, nil
+			},
+		}
+		gw := &fakeGateway{markPaidErr: order.ErrOrderCancelled}
+		prov := &failingRefundProvider{MockProvider: NewMockProvider("test-secret"), err: errFake}
+		svc := NewService(nil, prov, repo, gw)
+		body, sig := signedCallback(prov.MockProvider, "evt-late", EventSucceeded, "O1", "MOCK-O1", 1000)
+
+		if err := svc.HandleCallback(context.Background(), ProviderMock, body, sig); !errors.Is(err, errFake) {
+			t.Fatalf("err = %v, want %v", err, errFake)
 		}
 	})
 }

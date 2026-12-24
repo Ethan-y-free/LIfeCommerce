@@ -30,6 +30,11 @@ func (m *MockProvider) Create(_ context.Context, req CreateReq) (*Result, error)
 	}, nil
 }
 
+func (m *MockProvider) Refund(_ context.Context, req RefundReq) (*RefundResult, error) {
+	// 渠道退款幂等：退款单号由支付单号派生。
+	return &RefundResult{RefundNo: "MOCKREFUND-" + req.PaymentNo}, nil
+}
+
 func (m *MockProvider) VerifyCallback(body []byte, signature string) (*CallbackEvent, error) {
 	if signature == "" {
 		return nil, ErrInvalidSignature

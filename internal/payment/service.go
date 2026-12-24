@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Ethan-y-free/shop-go/internal/order"
+	"github.com/Ethan-y-free/shop-go/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -143,6 +144,8 @@ func (s *Service) RefundByOrderTx(ctx context.Context, tx *gorm.DB, orderNo stri
 }
 
 // HandleCallback 处理支付渠道回调：验签 → 事务内去重 + 更新支付单 + 推进订单状态。
+// 若订单已被超时关单/取消（迟到支付），事务内保留事件并把支付单记为已收款，
+// 事务提交后向渠道发起退款并标记为 refunded，避免"钱扣了但本地回滚丢失"。
 func (s *Service) HandleCallback(ctx context.Context, provider string, body []byte, signature string) error {
 	if provider != s.provider.Name() {
 		return fmt.Errorf("%w: unsupported provider", ErrNotFound)
@@ -152,18 +155,32 @@ func (s *Service) HandleCallback(ctx context.Context, provider string, body []by
 		return fmt.Errorf("%w: %v", ErrInvalidParam, err)
 	}
 
-	return s.txRunner(ctx, func(tx *gorm.DB) error {
-		// 先写去重表：唯一索引冲突说明这条事件已处理过，直接确认成功。
+	lateRefund := false
+	var latePaymentNo string
+	var lateAmount int64
+
+	err = s.txRunner(ctx, func(tx *gorm.DB) error {
+		// 先写去重表：唯一索引冲突说明这条事件已处理过。
 		if err := s.repo.InsertEvent(ctx, tx, &Event{
 			Provider: provider,
 			EventID:  ev.ID,
 			OrderNo:  ev.OrderNo,
 			Payload:  string(body),
 		}); err != nil {
-			if errors.Is(err, ErrDuplicateEvent) {
-				return nil
+			if !errors.Is(err, ErrDuplicateEvent) {
+				return err
 			}
-			return err
+			// 重复回调：如果上次迟到退款还没完成（支付单 paid + 订单 cancelled），重试补偿。
+			p, getErr := s.repo.GetByOrderNo(ctx, tx, ev.OrderNo)
+			if getErr == nil && p.Status == StatusPaid {
+				info, infoErr := s.orders.GetForPay(ctx, ev.OrderNo)
+				if infoErr == nil && info.Status == order.StatusCancelled {
+					lateRefund = true
+					latePaymentNo = p.PaymentNo
+					lateAmount = p.AmountCents
+				}
+			}
+			return nil
 		}
 
 		p, err := s.repo.GetByOrderNo(ctx, tx, ev.OrderNo)
@@ -193,7 +210,17 @@ func (s *Service) HandleCallback(ctx context.Context, provider string, body []by
 					return ErrInvalidStatus
 				}
 			}
-			return s.orders.MarkPaidTx(ctx, tx, ev.OrderNo)
+			if err := s.orders.MarkPaidTx(ctx, tx, ev.OrderNo); err != nil {
+				if errors.Is(err, order.ErrOrderCancelled) {
+					// 迟到支付：事件已记录、支付单已置 paid，提交事务后走退款。
+					lateRefund = true
+					latePaymentNo = ev.PaymentNo
+					lateAmount = ev.AmountCents
+					return nil
+				}
+				return err
+			}
+			return nil
 		case EventFailed:
 			if _, err := s.repo.UpdateStatus(ctx, tx, ev.PaymentNo, StatusPending, StatusFailed, nil); err != nil {
 				return err
@@ -202,6 +229,39 @@ func (s *Service) HandleCallback(ctx context.Context, provider string, body []by
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if !lateRefund {
+		return nil
+	}
+	return s.refundLatePayment(ctx, ev.OrderNo, latePaymentNo, lateAmount)
+}
+
+// refundLatePayment 对迟到支付做退款补偿：先调渠道退款（幂等），再把支付单置为 refunded。
+// 任一步失败都返回错误，让渠道重复回调时通过重复事件分支重试。
+func (s *Service) refundLatePayment(ctx context.Context, orderNo, paymentNo string, amountCents int64) error {
+	if _, err := s.provider.Refund(ctx, RefundReq{
+		PaymentNo:   paymentNo,
+		OrderNo:     orderNo,
+		AmountCents: amountCents,
+	}); err != nil {
+		return fmt.Errorf("refund late payment %s: %w", paymentNo, err)
+	}
+	ok, err := s.repo.UpdateStatus(ctx, nil, paymentNo, StatusPaid, StatusRefunded,
+		map[string]any{"refunded_at": gorm.Expr("NOW()")})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		latest, getErr := s.repo.GetByOrderNo(ctx, nil, orderNo)
+		if getErr == nil && latest.Status == StatusRefunded {
+			return nil
+		}
+		return ErrInvalidStatus
+	}
+	logger.Info("payment: late payment refunded", "order_no", orderNo, "payment_no", paymentNo)
+	return nil
 }
 
 func (s *Service) Get(ctx context.Context, userID int64, paymentNo string) (*Payment, error) {

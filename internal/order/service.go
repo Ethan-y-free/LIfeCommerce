@@ -358,6 +358,9 @@ func (s *Service) MarkPaidTx(ctx context.Context, tx *gorm.DB, orderNo string) e
 	if o.Status == StatusPaid {
 		return nil
 	}
+	if o.Status == StatusCancelled {
+		return ErrOrderCancelled
+	}
 	return ErrInvalidStatus
 }
 
