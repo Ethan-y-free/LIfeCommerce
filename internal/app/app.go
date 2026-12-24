@@ -1,4 +1,5 @@
-// gin的创建 + 注册分配
+// gin的创建和注册分配
+
 package app
 
 import (
