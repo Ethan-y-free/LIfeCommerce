@@ -1,0 +1,6 @@
+.git
+bin/
+*.log
+.env
+.env.*
+!.env.example
