@@ -75,7 +75,7 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	case errors.Is(err, order.ErrNotFound):
 		response.Fail(c, http.StatusNotFound, "订单不存在")
 	case errors.Is(err, order.ErrInvalidStatus), errors.Is(err, order.ErrOrderCancelled):
-		response.Fail(c, http.StatusConflict, "订单状态不允许该操作")
+		response.FailCode(c, http.StatusConflict, response.CodeOrderStatusInvalid, "订单状态不允许该操作")
 	default:
 		logger.Error("payment handler: unexpected error", "err", err)
 		response.Fail(c, http.StatusInternalServerError, "服务器内部错误")

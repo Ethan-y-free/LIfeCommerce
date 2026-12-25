@@ -1,6 +1,6 @@
 # LIfeCommerce
 
-一个 Go 电商交易后端，覆盖认证、商品、购物车、优惠券、订单、支付六条主链路。  
+一个 Go 电商交易后端 + React 电商前台，覆盖认证、商品、购物车、优惠券、订单、支付六条主链路。  
 围绕真实交易场景实现了：并发扣库存防超卖、订单幂等、缓存一致性、令牌撤销与轮换、支付回调去重以及迟到支付自动退款。
 
 ## 技术栈
@@ -12,10 +12,9 @@
 | 数据库 | MySQL 8（GORM v1.31） |
 | 缓存 | Redis 7（go-redis v9） |
 | 认证 | JWT HS256：access 15min / refresh 7d，白名单 + 黑名单 + 一次性旋转；bcrypt |
-| 配置 | 环境变量（可参考 `.env.example`） |
-| 迁移 | 版本化 SQL（`migrations/`，up/down 分离） |
+| 前端 | React 18 + TypeScript + Vite 5 + Tailwind 3 + zustand + axios |
+| 部署 | Dockerfile + docker compose（MySQL / Redis / app / web Nginx） |
 | 测试 | Go testing + miniredis + `-race`；GitHub Actions CI |
-| 部署 | Dockerfile + docker compose（MySQL / Redis / app） |
 
 ## 功能
 
@@ -25,13 +24,16 @@
 - **优惠券**：后台发券、用户领券、我的券、下单核销、取消退券；发放名额条件更新防超发
 - **订单**：事务内条件扣库存、商品价格快照、状态机、`Idempotency-Key` 幂等、超时自动关单回补库存与退券
 - **支付**：`Provider` 接口 + Mock 渠道（HMAC-SHA256 验签）、`payment_events` 回调去重、退款、迟到支付自动退款
-- **通用**：统一响应体、Auth / RBAC / 限流中间件、`/healthz` 健康检查、优雅关闭
+- **前台**：登录注册、商品列表/详情、购物车、领券、结算下单、订单列表/详情、支付演示；Nginx 托管静态资源并把 `/api/` 反向代理到后端
+- **通用**：统一响应体与业务码、Auth / RBAC / 限流中间件、`/healthz` 健康检查、优雅关闭
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    C[Client] -->|HTTP| G[Gin Engine]
+    B[Browser<br/>React 前台] -->|HTTP /api| N[Nginx]
+    N -->|静态资源| W[web dist]
+    N -->|反向代理| G[Gin Engine]
     G --> M[Middleware<br/>Auth / RBAC / RateLimit]
     M --> H[Handlers]
     H --> S[Services]
@@ -47,21 +49,46 @@ flowchart LR
 
 ## 快速开始
 
-### 方式一：Docker Compose
+### 方式一：Docker Compose（推荐）
 
 ```bash
+# 首次需要构建前端静态资源（生成 web/dist）
+cd web && npm ci && npm run build && cd ..
+
 cp .env.example .env
 docker compose up -d --build
+docker compose exec app /app/seed    # 写入演示数据
 docker compose logs -f app
-curl http://localhost:8080/healthz
 ```
+
+启动后访问：
+
+| 服务 | 地址 |
+|---|---|
+| 前台页面 | http://localhost:3000 |
+| 后端 API | http://localhost:8080 |
+| 健康检查 | http://localhost:8080/healthz |
+| MySQL | `127.0.0.1:3307`（容器内 3306） |
+| Redis | `127.0.0.1:6380`（容器内 6379） |
 
 首次启动时，MySQL 容器会按顺序自动执行挂载的 `migrations/0001–0005` 的 `*.up.sql` 脚本。
 初始化脚本只在**空数据卷**时执行一次；如果已有旧数据卷，可执行 `make migrate` 手动补跑迁移。
 
+### 演示账号（`cmd/seed` 创建）
+
+| 角色 | 邮箱 | 密码 |
+|---|---|---|
+| 管理员 | `admin@lifeshop.local` | `Admin@123456` |
+| 普通用户 | `demo@lifeshop.local` | `Demo@123456` |
+| 优惠券 | `WELCOME10`（满 50 减 10） | `SAVE20`（满 200 减 20） | `SAVE10P`（9 折券） |
+
+> 仅用于本地演示，部署前请删除或改密。
+
+演示支付：在支付页复制页面给出的 `docker compose exec app /app/mockpay ...` 命令执行，即可生成带签名的回调并直接推进订单为已支付。
+
 ### 方式二：本地运行
 
-前置：Go 1.27+、MySQL 8、Redis 7。
+前置：Go 1.27+、MySQL 8、Redis 7、Node.js 18+。
 
 ```bash
 # 1. 建库并按顺序执行迁移
@@ -70,16 +97,16 @@ for f in migrations/*.up.sql; do
   mysql -h127.0.0.1 -ushop -pshop shop_go < "$f"
 done
 
-# 2. 配置环境变量
+# 2. 配置环境变量并启动后端
 export DB_DSN='shop:shop@tcp(127.0.0.1:3306)/shop_go?charset=utf8mb4&parseTime=True&loc=Local'
 export REDIS_ADDR='127.0.0.1:6379'
 export JWT_SECRET='dev-secret-change-me'
-
-# 3. 启动
+go run ./cmd/seed
 go run ./cmd/api
-```
 
-健康检查：`curl http://127.0.0.1:8080/healthz`
+# 3. 启动前端（另开终端，/api 自动代理到 8080）
+cd web && npm install && npm run dev   # http://localhost:5173
+```
 
 ### 主要环境变量
 
@@ -95,7 +122,7 @@ go run ./cmd/api
 
 ## 接口一览
 
-统一响应：`{"code":0,"message":"ok","data":...}`。登录接口返回 `access_token` 与 `refresh_token`，受保护接口通过 `Authorization: Bearer <access_token>` 访问。
+统一响应：`{"code":0,"message":"ok","data":...}`；业务错误码：`40001` 参数错误、`40101` 未登录、`40301` 无权限、`40401` 不存在、`40901` 冲突、`42901` 限流、`50001` 服务异常、`51001` 库存不足、`51002` 优惠券不可用、`51003` 订单状态不允许、`51004` 重复请求处理中。登录接口返回 `access_token` 与 `refresh_token`，受保护接口通过 `Authorization: Bearer <access_token>` 访问。
 
 | 模块 | 接口 |
 |---|---|
@@ -110,7 +137,10 @@ go run ./cmd/api
 ## 目录结构
 
 ```
-cmd/api/          启动入口（配置、启动、优雅退出）
+cmd/
+  api/            启动入口（配置、启动、优雅退出）
+  seed/           演示数据（用户、分类、商品、优惠券）
+  mockpay/        生成 Mock 支付回调签名并发送
 internal/
   app/            依赖装配 + 路由注册 + 后台关单任务
   user/           认证与用户
@@ -122,6 +152,7 @@ internal/
 pkg/
   cache config database jwt logger middleware response
 migrations/       MySQL 迁移 SQL（0001–0005）
+web/              React 前台（Vite + Tailwind）；Dockerfile + nginx.conf
 .github/          GitHub Actions CI
 ```
 
@@ -138,9 +169,10 @@ migrations/       MySQL 迁移 SQL（0001–0005）
 ## 测试
 
 ```bash
-make test        # 单元测试（不依赖外部服务）
+make test        # 后端单元测试（不依赖外部服务）
 make test-race   # 竞态检测
 make vet         # 静态检查
+cd web && npm run build   # 前端类型检查 + 生产构建
 ```
 
 - 业务单测使用 fake repository / fake cache

@@ -122,7 +122,7 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	case errors.Is(err, ErrNotFound):
 		response.Fail(c, http.StatusNotFound, "商品不存在")
 	case errors.Is(err, ErrInsufficientStock):
-		response.Fail(c, http.StatusConflict, "库存不足")
+		response.FailCode(c, http.StatusConflict, response.CodeStockNotEnough, "库存不足")
 	default:
 		logger.Error("cart handler: unexpected error", "err", err)
 		response.Fail(c, http.StatusInternalServerError, "服务器内部错误")

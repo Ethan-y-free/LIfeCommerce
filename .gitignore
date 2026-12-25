@@ -8,6 +8,10 @@
 .env.*
 !.env.example
 
+# frontend
+web/node_modules/
+web/dist/
+
 # IDE / OS
 .vscode/
 .idea/

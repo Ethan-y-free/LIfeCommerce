@@ -74,7 +74,7 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	case errors.Is(err, ErrAlreadyClaimed):
 		response.Fail(c, http.StatusConflict, "已领取过该优惠券")
 	case errors.Is(err, ErrUnavailable):
-		response.Fail(c, http.StatusBadRequest, "优惠券不可用")
+		response.FailCode(c, http.StatusBadRequest, response.CodeCouponUnavailable, "优惠券不可用")
 	default:
 		logger.Error("coupon handler: unexpected error", "err", err)
 		response.Fail(c, http.StatusInternalServerError, "服务器内部错误")

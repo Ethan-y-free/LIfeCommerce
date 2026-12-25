@@ -106,11 +106,11 @@ func (h *Handler) fail(c *gin.Context, err error) {
 	case errors.Is(err, ErrNotFound):
 		response.Fail(c, http.StatusNotFound, "订单不存在")
 	case errors.Is(err, ErrInvalidStatus):
-		response.Fail(c, http.StatusConflict, "订单状态不允许该操作")
+		response.FailCode(c, http.StatusConflict, response.CodeOrderStatusInvalid, "订单状态不允许该操作")
 	case errors.Is(err, ErrInsufficientStock):
-		response.Fail(c, http.StatusConflict, "库存不足")
+		response.FailCode(c, http.StatusConflict, response.CodeStockNotEnough, "库存不足")
 	case errors.Is(err, ErrCouponUnavailable):
-		response.Fail(c, http.StatusBadRequest, "优惠券不可用")
+		response.FailCode(c, http.StatusBadRequest, response.CodeCouponUnavailable, "优惠券不可用")
 	default:
 		logger.Error("order handler: unexpected error", "err", err)
 		response.Fail(c, http.StatusInternalServerError, "服务器内部错误")

@@ -6,8 +6,12 @@ services:
       MYSQL_DATABASE: shop_go
       MYSQL_USER: shop
       MYSQL_PASSWORD: shop
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
     ports:
-      - "3306:3306"
+      - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./migrations/0001_users.up.sql:/docker-entrypoint-initdb.d/0001_users.sql:ro
@@ -24,7 +28,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -51,6 +55,20 @@ services:
       LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-20}
     ports:
       - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/healthz | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "3000:80"
     restart: unless-stopped
 
 volumes:
